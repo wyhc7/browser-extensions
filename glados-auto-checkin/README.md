@@ -21,13 +21,19 @@
 
 ## 🧠 核心设计
 
-### 实测确认的新版 GLaDOS 行为（关键）
-用真实账号实测得到两条硬事实，决定了技术方案：
+### GLaDOS 现状（2026-11 调研 + 实测，决定了技术方案）
+GLaDOS 的反自动化门槛经过多次升级，纯请求（脚本/API/GitHub Actions）**已彻底不可行**：
 
-1. **签到接口是 `POST /api/user/checkin`**（用 GET 会 405）。
-2. **纯 API 请求会被 Cloudflare Turnstile 拦截**：返回 `{"code":5,"reason":"turnstile","message":"Cloudflare verification failed..."}`。而 **Cookie 本身是有效的**（同 Cookie 调 `/api/user/points` 返回 `code:0`）。
+| 时间 | 变化 | 对纯请求的影响 |
+| --- | --- | --- |
+| 2026-09 | 会话拆成 `gld:sess` + `gld:sess.sig`（两个都要） | 只抄一半就 `code -2 没有权限` |
+| 2026-09 | **平台校验**：签到请求平台须与登录浏览器一致 | UA/平台对不上 → `code 4 自动签到` |
+| 2026-11-05 | 签到前需 `GET /api/user/checkin/challenge` → 等 ≥2.5s → `POST` 带 `{token,nonce,proof: SHA256(nonce+".glados-observe-v1"),tsState}` | 不带 proof 只给 **1 分** |
+| 2026-11-14 | **Cloudflare Turnstile 硬校验** | 无浏览器 → 必然 `code 5 turnstile` |
 
-结论：**签到不能靠裸请求，必须"打开真实页面、点原生签到按钮"**——让页面里的 Turnstile 自动完成验证，官网 React 自己用 POST 发请求。这正是原项目 v1.5.1 的思路，本版本沿用并做了多账号/多后缀强化。
+> 参考：[BreakFree003/Gladoscheckin](https://github.com/BreakFree003/Gladoscheckin)（详细抓包证据，据此停用了 Actions 方案）、[zzusec/glados-checkin](https://github.com/zzusec/glados-checkin)（实现了 challenge+proof 与多账号切换）。
+
+**结论：GLaDOS 只能「在真实浏览器页面里、由官网 React 自己发签到请求」**——这样 Turnstile 自动出 token、平台天然一致、challenge/proof 官网自己算，三关一次过。本版本据此**完全移除裸 API 兜底**（它要么 code 5、要么 code 4、要么 1 分，属于"看着成功实则没用"）。
 
 ### 为什么用「独立 Cookie」实现多账号？
 1. 每个账号单独保存该后缀站点的 Cookie（新版为 `gld:sess` / `gld:sess.sig` 等）；
@@ -36,8 +42,9 @@
 
 > 注意：浏览器 `fetch` 不能手动设置 `Cookie` / `Origin` / `Referer`（都是禁止头）。所以 Cookie 走 `chrome.cookies` 注入，Origin/Referer 走 declarativeNetRequest 动态规则（按账号域名生成）。
 
-### 签到按钮定位（已实测命中）
-新版页面签到按钮仍是 `<button class="ckb">Checkin</button>`；若改版，后备逻辑按文字匹配 `Checkin/签到` 并排除 `Need xx more`。签到成功表现为按钮文字变为 `Checkin! Got N Points` 且加 `is-done` 类，本版本据此解析点数。
+### 签到按钮定位与结果判定（已实测命中）
+签到按钮仍是 `<button class="ckb">Checkin</button>`；若改版，后备按文字匹配 `Checkin/签到` 并排除 `Need xx more`。成功表现为按钮变 `is-done` 且文字变为 `Checkin! Got N Points`，本版本据此解析点数。
+结果解析会区分：`code 5`（Turnstile 未过）、`code 4`（平台校验/被判自动签到）、低分预警（仅 1 分，说明未走 challenge+proof）、重复签到（今日已签）。
 
 ### 适配器（`sites.js`）
 `glados` 适配器内置了 `knownBaseUrls` 后缀预设，`endpoints()` 直接以账号的 `baseUrl` 拼接口，任意后缀均可。

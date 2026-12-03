@@ -124,18 +124,26 @@ const gladosAdapter = {
     };
   },
 
-  // 解析 checkin 接口响应 -> { ok, message, points, alreadyChecked, needTurnstile }
+  // 解析 checkin 接口响应 -> { ok, message, points, alreadyChecked, needTurnstile, lowScore }
   parseCheckinResponse(data) {
     if (!data) return { ok: false, message: "服务器无响应" };
     const message = data.message || data.reason || "签到完成";
     const lower = String(message).toLowerCase();
-    // Cloudflare Turnstile 人机验证未过（纯 API 请求拿不到 token 必然出现）
+    // 2026-11-14 起：Cloudflare Turnstile 硬校验，纯 API 请求拿不到 token 必然 code 5
     if (data.code === 5 || data.reason === "turnstile" || lower.includes("cloudflare") || lower.includes("turnstile")) {
       return {
         ok: false,
         needTurnstile: true,
         retryable: !!data.retryable,
-        message: "需通过 Cloudflare 人机验证（Turnstile）：请用“真实页面点击”方式，或在浏览器中手动点一次",
+        message: "需通过 Cloudflare 人机验证（Turnstile）：必须用「真实页面点击」方式，纯请求无法完成",
+      };
+    }
+    // 2026-09 起：平台校验，签到请求平台须与登录浏览器一致，否则 code 4
+    if (data.code === 4 || lower.includes("automated") || lower.includes("检测")) {
+      return {
+        ok: false,
+        platformMismatch: true,
+        message: "被判定为自动签到（code 4，平台校验）：签到请求需与登录浏览器平台一致，请用「真实页面点击」方式",
       };
     }
     const alreadyChecked =
@@ -152,13 +160,21 @@ const gladosAdapter = {
     }
     // 从按钮文字如 "Checkin! Got 2 Points" / "签到成功 +5" 解析点数
     if (!pts) {
-      const m = message.match(/(?:got|获得|\+)\s*([\d.]+)\s*(?:points?|点)?/i);
+      const m = message.match(/(?:got|获得|奖励|\+)\s*([\d.]+)\s*(?:points?|点)?/i);
       if (m) {
         const v = Math.round(parseFloat(m[1]));
         if (!isNaN(v) && v > 0) pts = v;
       }
     }
-    return { ok: data.code === 0 || alreadyChecked, message, points: pts, alreadyChecked };
+    // 2026-11-05 起：不带 challenge proof 只给 1 分（低分预警）
+    const lowScore = data.code === 0 && !alreadyChecked && pts > 0 && pts < 2;
+    return {
+      ok: data.code === 0 || alreadyChecked,
+      message: lowScore ? `${message}（⚠️ 仅 ${pts} 分，可能未走 challenge+proof 流程）` : message,
+      points: pts,
+      alreadyChecked,
+      lowScore,
+    };
   },
 };
 

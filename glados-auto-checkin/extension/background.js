@@ -288,6 +288,7 @@ async function checkinGladosNative(account) {
         window.__msCheckinResult = null;
         if (!window.__msHooked) {
           window.__msHooked = true;
+          // 旁听 XHR（官网 axios 底层走 XHR）
           const rawOpen = XMLHttpRequest.prototype.open;
           const rawSend = XMLHttpRequest.prototype.send;
           XMLHttpRequest.prototype.open = function (m, u, ...rest) {
@@ -304,11 +305,25 @@ async function checkinGladosNative(account) {
             });
             return rawSend.apply(this, args);
           };
+          // 旁听 fetch（以防官网改用 fetch）
+          const rawFetch = window.fetch;
+          window.fetch = function (...args) {
+            const url = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
+            return rawFetch.apply(this, args).then((resp) => {
+              try {
+                if (url.includes("/user/checkin") && !url.includes("/challenge")) {
+                  resp.clone().json().then((d) => { window.__msCheckinResult = d; }).catch(() => {});
+                }
+              } catch (e) {}
+              return resp;
+            });
+          };
         }
       },
     });
 
-    await sleep(Math.floor(Math.random() * 2000) + 4000);
+    // 等待页面与 Turnstile 脚本就绪（官网签到要 challenge 等待 + 人机验证，给足时间）
+    await sleep(Math.floor(Math.random() * 2000) + 5000);
 
     const clickRes = await chrome.scripting.executeScript({
       target: { tabId },
@@ -413,32 +428,26 @@ async function checkinGladosNative(account) {
 
 // ============================================================================
 // 单账号签到总入口
-// 策略（新版 GLaDOS 实测）：
-//   裸 fetch 调 /api/user/checkin 会稳定返回 {"code":-2,"message":"没有权限"}，
-//   即使 Cookie 有效。唯一可靠方式 = 打开真实页面、由官网 React 自己发请求并点按钮。
-//   因此：GLaDOS 以【原生页面点击】为主路径；裸 API 仅用于“已登录探测/兜底”。
+// 策略（依据 2026-11 线上实况调研）：
+//   GLaDOS 从 2026-11-14 起 Cloudflare Turnstile 硬校验，纯 HTTP/API 请求必然 code 5；
+//   2026-09 起还有“平台校验”（code 4，签到请求平台须与登录浏览器一致）；
+//   2026-11-05 起签到前要 challenge + proof（否则只给 1 分）。
+//   这些只有“在真实页面里、由官网 React 自己发请求”才能全部满足：
+//     - Turnstile：页面内组件自动出 token
+//     - 平台校验：请求就是页面发的，平台天然一致
+//     - challenge/proof：官网前端自己算
+//   所以 GLaDOS 唯一可靠做法 = 打开真实页面点签到按钮；不再做裸 API 兜底
+//   （裸 API 要么 code 5、要么 code 4、要么 1 分，属于“看着成功实则没用”）。
 // ============================================================================
 async function runAccount(account, { manual = false } = {}) {
   const tag = `[${account.site}] ${account.name}`;
   let result;
 
   if (account.site === "glados") {
-    // 主路径：原生页面点击
     try {
       result = await checkinGladosNative(account);
     } catch (e) {
       result = { ok: false, message: e.message };
-    }
-    // 原生点击若明确“未登录”，直接判定；否则若失败，再试一次裸 API 看是否能通（少数环境）
-    if (!result || !result.ok) {
-      if (result && result.notLoggedIn) {
-        // 保持未登录判定
-      } else {
-        try {
-          const apiRes = await checkinAccountByApi(account);
-          if (apiRes && (apiRes.ok || apiRes.alreadyChecked || apiRes.notLoggedIn)) result = apiRes;
-        } catch (e) {}
-      }
     }
   } else {
     // 其它站点：API 直连

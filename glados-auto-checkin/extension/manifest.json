@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "多站点自动签到助手 (Multi-Site Auto Checkin)",
-  "version": "2.0.0",
-  "description": "支持多个站点、多个账号的自动签到 Chrome 扩展。每个账号使用独立 Cookie，互不干扰，可同时管理同一站点的多个账号。",
+  "name": "GLaDOS 多后缀多账号签到助手",
+  "version": "2.1.0",
+  "description": "每天首次打开浏览器自动为多个 GLaDOS 账号签到；支持多个后缀域名、每账号独立 Cookie。走真实页面点击以通过 Cloudflare Turnstile。",
   "permissions": [
     "alarms",
     "storage",
@@ -13,11 +13,16 @@
     "cookies"
   ],
   "host_permissions": [
-    "https://*/*",
-    "http://*/*"
+    "https://glados.cloud/*",
+    "https://glados.rocks/*",
+    "https://glados.homes/*",
+    "https://glados.info/*",
+    "https://glados.one/*",
+    "https://glados.xyz/*",
+    "https://glados.network/*"
   ],
   "action": {
-    "default_title": "多站点签到助手"
+    "default_title": "GLaDOS 多账号签到"
   },
   "options_page": "options.html",
   "background": {
